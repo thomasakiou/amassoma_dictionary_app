@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
@@ -7,161 +8,109 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models/dictionary_entry.dart';
-import 'models/tutor_message.dart';
-import 'pages/ai_tutor_page.dart';
+import 'pages/alphabets_page.dart';
+import 'pages/entry_detail_page.dart';
+import 'pages/onboarding_page.dart';
+import 'pages/saved_page.dart';
 import 'services/dictionary_api.dart';
-import 'services/tutor_api.dart';
-
-const ink = Color(0xFF18232C);
-const ochre = Color(0xFF9B4B16);
-const paper = Color(0xFFFCF9F2);
-const paperInset = Color(0xFFF3EFE6);
-const rule = Color(0xFFE6DFD2);
+import 'theme/oxford_theme.dart';
+import 'widgets/acds_loader.dart';
+import 'widgets/acds_logo.dart';
+import 'widgets/entry_list_tile.dart';
 
 class AmassomaDictionaryApp extends StatelessWidget {
-  const AmassomaDictionaryApp({super.key});
+  const AmassomaDictionaryApp({
+    super.key,
+    this.api = const DictionaryApi(),
+    this.enableAudio = true,
+  });
+
+  final DictionaryApi api;
+  final bool enableAudio;
 
   @override
   Widget build(BuildContext context) {
-    final baseTextTheme = GoogleFonts.plusJakartaSansTextTheme();
     return MaterialApp(
       title: 'Amassoma Dictionary',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        scaffoldBackgroundColor: paper,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: ochre,
-          primary: ink,
-          secondary: ochre,
-          surface: paper,
-        ),
-        textTheme: baseTextTheme.copyWith(
-          headlineMedium: GoogleFonts.merriweather(
-            fontSize: 22,
-            height: 1.3,
-            fontWeight: FontWeight.w700,
-            color: ink,
-          ),
-          titleLarge: baseTextTheme.titleLarge?.copyWith(
-            fontSize: 18,
-            fontWeight: FontWeight.w700,
-            color: ink,
-          ),
-          bodyLarge: baseTextTheme.bodyLarge?.copyWith(height: 1.55),
-        ),
-        appBarTheme: const AppBarTheme(
-          backgroundColor: paper,
-          foregroundColor: ink,
-          surfaceTintColor: Colors.transparent,
-          elevation: 0,
-        ),
-        navigationBarTheme: NavigationBarThemeData(
-          backgroundColor: Colors.white,
-          indicatorColor: const Color(0xFFF4E5D4),
-          labelTextStyle: WidgetStateProperty.resolveWith((states) => TextStyle(
-                color: states.contains(WidgetState.selected) ? ochre : ink,
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-              )),
-        ),
+      theme: buildOxfordTheme(),
+      scrollBehavior: const MaterialScrollBehavior().copyWith(
+        dragDevices: PointerDeviceKind.values.toSet(),
       ),
-      home: const DictionaryShell(),
+      home: DictionaryShell(api: api, enableAudio: enableAudio),
     );
   }
 }
 
 class DictionaryShell extends StatefulWidget {
-  const DictionaryShell({super.key});
+  const DictionaryShell({
+    super.key,
+    this.api = const DictionaryApi(),
+    this.enableAudio = true,
+  });
+
+  final DictionaryApi api;
+  final bool enableAudio;
 
   @override
   State<DictionaryShell> createState() => _DictionaryShellState();
 }
 
 class _DictionaryShellState extends State<DictionaryShell> {
-  static const _alphabetAudio = <String, String>{
-    'A': 'a.mp3',
-    'B': 'b.mp3',
-    'D': 'd.mp3',
-    'E': 'e.mp3',
-    'Ẹ': 'ẹ.mp3',
-    'F': 'f.mp3',
-    'G': 'g.mp3',
-    'H': 'h.mp3',
-    'I': 'i.mp3',
-    'J': 'j.mp3',
-    'K': 'k.mp3',
-    'L': 'l.mp3',
-    'M': 'm.mp3',
-    'N': 'n.mp3',
-    'O': 'o.mp3',
-    'Ọ': 'ọ.MP3',
-    'P': 'p.mp3',
-    'R': 'r.mp3',
-    'S': 's.mp3',
-    'T': 't.mp3',
-    'U': 'u.mp3',
-    'V': 'v.mp3',
-    'W': 'w.mp3',
-    'Y': 'y.mp3',
-    'Z': 'z.mp3',
-    'GB': 'gb.mp3',
-    'KP': 'kp.mp3',
-    'GH': 'gh.mp3',
-  };
+  static const _pageSize = 20;
+
   static const _diacritics = [
     'ẹ',
     'ọ',
     'ị',
     'ụ',
     'ñ',
-    'gh',
-    'kp',
     'gb',
+    'kp',
+    'gh',
     '\u0301',
     '\u0300',
   ];
 
-  final _api = const DictionaryApi();
-  final _tutorApi = const TutorApi();
-  final _player = AudioPlayer();
   final _searchController = TextEditingController();
   final _searchFocus = FocusNode();
-  late final StreamSubscription<void> _audioSubscription;
+  final _dictionaryScrollController = ScrollController();
+  final _savedIdsNotifier = ValueNotifier<List<String>>(const []);
+  final _playingIdNotifier = ValueNotifier<String?>(null);
+
+  AudioPlayer? _player;
+  StreamSubscription<void>? _audioSubscription;
   SharedPreferences? _preferences;
+
   List<DictionaryEntry> _entries = [];
-  List<String> _savedIds = [];
   List<String> _recentIds = [];
-  List<TutorMessage> _tutorMessages = const [
-    TutorMessage(
-      role: 'assistant',
-      content:
-          'Ask about an Amassoma word, request a short lesson, or switch to Practice for a quick quiz.',
-    ),
-  ];
   String? _error;
-  String? _tutorError;
-  String? _playingId;
   String? _playingAlphabet;
   String? _letter;
   String? _category;
   int _tab = 0;
+  int _currentPage = 0;
+  bool _checkingOnboarding = true;
+  bool _showOnboarding = false;
   bool _loading = true;
-  bool _tutorLoading = false;
   bool _englishFirst = false;
-  String _tutorMode = 'ask';
+  bool _showOrthographyBar = false;
+
+  List<String> get _savedIds => _savedIdsNotifier.value;
+  String? get _playingId => _playingIdNotifier.value;
 
   @override
   void initState() {
     super.initState();
-    _audioSubscription = _player.onPlayerComplete.listen((_) {
-      if (mounted) {
-        setState(() {
-          _playingId = null;
-          _playingAlphabet = null;
-        });
-      }
-    });
+    if (widget.enableAudio) {
+      final player = AudioPlayer();
+      _player = player;
+      _audioSubscription = player.onPlayerComplete.listen((_) {
+        if (!mounted) return;
+        _playingIdNotifier.value = null;
+        setState(() => _playingAlphabet = null);
+      });
+    }
     _initialize();
   }
 
@@ -169,28 +118,50 @@ class _DictionaryShellState extends State<DictionaryShell> {
     final preferences = await SharedPreferences.getInstance();
     if (!mounted) return;
     _preferences = preferences;
-    _savedIds = preferences.getStringList('saved_entry_ids') ?? [];
-    _recentIds = preferences.getStringList('recent_entry_ids') ?? [];
+    _showOnboarding = !(preferences.getBool('onboarding_completed') ?? false);
+    _checkingOnboarding = false;
+    _savedIdsNotifier.value =
+        List<String>.from(preferences.getStringList('saved_entry_ids') ?? []);
+    _recentIds =
+        List<String>.from(preferences.getStringList('recent_entry_ids') ?? []);
+
     final cache = preferences.getString('dictionary_entries_cache');
     if (cache != null) {
       try {
         final values =
             (jsonDecode(cache) as List).whereType<Map<String, dynamic>>();
-        setState(
-            () => _entries = values.map(DictionaryEntry.fromJson).toList());
+        _entries = values.map(DictionaryEntry.fromJson).toList();
       } on FormatException {
         await preferences.remove('dictionary_entries_cache');
       } on TypeError {
         await preferences.remove('dictionary_entries_cache');
       }
     }
+    if (mounted) setState(() {});
     await _refresh(showLoading: _entries.isEmpty);
+  }
+
+  Future<void> _completeOnboarding() async {
+    await _preferences?.setBool('onboarding_completed', true);
+    if (!mounted) return;
+    setState(() => _showOnboarding = false);
+  }
+
+  void _openAboutOnboarding() {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => OnboardingPage(
+          isReview: true,
+          onContinue: () => Navigator.of(context).pop(),
+        ),
+      ),
+    );
   }
 
   Future<void> _refresh({bool showLoading = true}) async {
     if (showLoading && mounted) setState(() => _loading = true);
     try {
-      final entries = await _api.fetchEntries();
+      final entries = await widget.api.fetchEntries();
       await _preferences?.setString(
         'dictionary_entries_cache',
         jsonEncode(entries.map((entry) => entry.toJson()).toList()),
@@ -212,11 +183,27 @@ class _DictionaryShellState extends State<DictionaryShell> {
 
   @override
   void dispose() {
-    _audioSubscription.cancel();
-    _player.dispose();
+    _audioSubscription?.cancel();
+    _player?.dispose();
     _searchController.dispose();
     _searchFocus.dispose();
+    _dictionaryScrollController.dispose();
+    _savedIdsNotifier.dispose();
+    _playingIdNotifier.dispose();
     super.dispose();
+  }
+
+  List<DictionaryEntry> get _sortedEntries => List<DictionaryEntry>.of(_entries)
+    ..sort(
+      (a, b) => a.word.toLowerCase().compareTo(b.word.toLowerCase()),
+    );
+
+  DictionaryEntry? get _wordOfTheDay {
+    final sorted = _sortedEntries;
+    if (sorted.isEmpty) return null;
+    final now = DateTime.now();
+    final dayOfYear = now.difference(DateTime(now.year, 1, 1)).inDays;
+    return sorted[dayOfYear % sorted.length];
   }
 
   List<DictionaryEntry> get _savedEntries =>
@@ -230,145 +217,127 @@ class _DictionaryShellState extends State<DictionaryShell> {
   List<DictionaryEntry> get _searchResults {
     final query = _searchController.text.trim().toLowerCase();
     if (query.isEmpty) return const [];
-    return _entries.where((entry) {
-      final searched = _englishFirst ? entry.translation : entry.word;
-      final alternate = _englishFirst ? entry.word : entry.translation;
-      return searched.toLowerCase().contains(query) ||
-          alternate.toLowerCase().contains(query);
+    final matches = _entries.where((entry) {
+      final primary = (_englishFirst ? entry.translation : entry.word)
+          .toLowerCase();
+      final secondary = (_englishFirst ? entry.word : entry.translation)
+          .toLowerCase();
+      return primary.contains(query) || secondary.contains(query);
     }).toList();
+
+    matches.sort((a, b) {
+      final aPrimary =
+          (_englishFirst ? a.translation : a.word).toLowerCase();
+      final bPrimary =
+          (_englishFirst ? b.translation : b.word).toLowerCase();
+      final aStarts = aPrimary.startsWith(query);
+      final bStarts = bPrimary.startsWith(query);
+      if (aStarts != bStarts) return aStarts ? -1 : 1;
+      return aPrimary.compareTo(bPrimary);
+    });
+    return matches;
   }
 
-  List<DictionaryEntry> get _browseEntries => _entries.where((entry) {
-        final startsWithLetter =
-            _letter == null || entry.word.toUpperCase().startsWith(_letter!);
+  List<DictionaryEntry> get _browseEntries => _sortedEntries.where((entry) {
+        final startsWithLetter = _letter == null ||
+            entry.word.trim().toUpperCase().startsWith(_letter!);
         final matchesCategory =
             _category == null || entry.category == _category;
         return startsWithLetter && matchesCategory;
-      }).toList()
-        ..sort((first, second) =>
-            first.word.toLowerCase().compareTo(second.word.toLowerCase()));
+      }).toList();
+
+  List<DictionaryEntry> _nearbyEntriesFor(DictionaryEntry entry) {
+    final sorted = _sortedEntries;
+    final initial = entry.word.trim().isEmpty
+        ? ''
+        : entry.word.trim()[0].toUpperCase();
+    return sorted
+        .where(
+          (candidate) =>
+              candidate.id != entry.id &&
+              (initial.isEmpty ||
+                  candidate.word.trim().toUpperCase().startsWith(initial)),
+        )
+        .take(4)
+        .toList();
+  }
 
   Future<void> _toggleSaved(DictionaryEntry entry) async {
-    setState(() {
-      if (_savedIds.contains(entry.id)) {
-        _savedIds.remove(entry.id);
-      } else {
-        _savedIds.add(entry.id);
-      }
-    });
-    await _preferences?.setStringList('saved_entry_ids', _savedIds);
+    final updated = List<String>.from(_savedIds);
+    if (updated.contains(entry.id)) {
+      updated.remove(entry.id);
+    } else {
+      updated.add(entry.id);
+    }
+    _savedIdsNotifier.value = updated;
+    setState(() {});
+    await _preferences?.setStringList('saved_entry_ids', updated);
   }
 
-  Future<void> _sendTutorMessage(String question) async {
-    if (_tutorLoading || question.trim().isEmpty) return;
-    final history = List<TutorMessage>.of(_tutorMessages);
-    setState(() {
-      _tutorMessages = [
-        ..._tutorMessages,
-        TutorMessage(role: 'user', content: question.trim()),
-      ];
-      _tutorLoading = true;
-      _tutorError = null;
-    });
-
-    try {
-      final reply = await _tutorApi.ask(
-        question: question.trim(),
-        mode: _tutorMode,
-        conversation: history,
-        contextEntryIds: {..._savedIds, ..._recentIds}.take(20).toList(),
-      );
-      if (!mounted) return;
-      setState(() {
-        _tutorMessages = [
-          ..._tutorMessages,
-          TutorMessage(
-            role: 'assistant',
-            content: reply.answer,
-            sources: reply.sources,
-            followUpQuestions: reply.followUpQuestions,
-          ),
-        ];
-        _tutorLoading = false;
-      });
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _tutorLoading = false;
-        _tutorError = error.toString().replaceFirst('Exception: ', '');
-      });
-    }
-  }
-
-  void _openTutorSource(TutorSource source) {
-    final cachedEntry =
-        _entries.where((entry) => entry.id == source.entryId).firstOrNull;
-    final entry = cachedEntry ??
-        DictionaryEntry(
-          id: source.entryId,
-          word: source.word,
-          translation: source.translation,
-          category: source.category.isEmpty ? 'Word' : source.category,
-          source: source.source,
-          pronunciation: source.pronunciation,
-          audioUrl: source.audioUrl,
-        );
-    if (cachedEntry == null) {
-      setState(() => _entries = [..._entries, entry]);
-    }
-    _openEntry(entry);
+  Future<void> _clearHistory() async {
+    setState(() => _recentIds = []);
+    await _preferences?.setStringList('recent_entry_ids', const []);
   }
 
   Future<void> _openEntry(DictionaryEntry entry) async {
     _recentIds.remove(entry.id);
     _recentIds.insert(0, entry.id);
-    if (_recentIds.length > 8) _recentIds = _recentIds.take(8).toList();
+    if (_recentIds.length > 15) _recentIds = _recentIds.take(15).toList();
     await _preferences?.setStringList('recent_entry_ids', _recentIds);
     if (!mounted) return;
     setState(() {});
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => _entryDetails(entry),
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => EntryDetailPage(
+          entry: entry,
+          nearbyEntries: _nearbyEntriesFor(entry),
+          savedIdsListenable: _savedIdsNotifier,
+          playingIdListenable: _playingIdNotifier,
+          onToggleSaved: _toggleSaved,
+          onPlayAudio: _playAudio,
+          onOpenEntry: (nextEntry) {
+            Navigator.of(context).pop();
+            _openEntry(nextEntry);
+          },
+        ),
+      ),
     );
   }
 
   Future<void> _playAudio(DictionaryEntry entry) async {
     final path = entry.audioUrl;
-    if (path == null || path.isEmpty) return;
+    final player = _player;
+    if (path == null || path.isEmpty || player == null) return;
     try {
-      await _player.stop();
-      setState(() {
-        _playingId = entry.id;
-        _playingAlphabet = null;
-      });
-      await _player.play(UrlSource(_api.audioUri(path).toString()));
+      await player.stop();
+      _playingIdNotifier.value = entry.id;
+      setState(() => _playingAlphabet = null);
+      await player.play(UrlSource(widget.api.audioUri(path).toString()));
     } catch (_) {
       if (!mounted) return;
-      setState(() => _playingId = null);
+      _playingIdNotifier.value = null;
+      setState(() {});
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('This recording could not be played.')),
       );
     }
   }
 
-  Future<void> _playAlphabetSound(String letter) async {
-    final filename = _alphabetAudio[letter];
-    if (filename == null) return;
+  Future<void> _playAlphabetSound(AmassomaLetter letter) async {
+    final player = _player;
+    if (player == null) return;
     try {
-      await _player.stop();
-      setState(() {
-        _playingId = null;
-        _playingAlphabet = letter;
-      });
-      await _player.play(AssetSource('audio/alphabet/$filename'));
+      await player.stop();
+      _playingIdNotifier.value = null;
+      setState(() => _playingAlphabet = letter.upper);
+      await player.play(AssetSource('audio/alphabet/${letter.audioFile}'));
     } catch (_) {
       if (!mounted) return;
       setState(() => _playingAlphabet = null);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-            content: Text('This letter recording could not be played.')),
+          content: Text('This letter recording could not be played.'),
+        ),
       );
     }
   }
@@ -384,687 +353,974 @@ class _DictionaryShellState extends State<DictionaryShell> {
       text: text,
       selection: TextSelection.collapsed(offset: start + value.length),
     );
-    setState(() {});
+    setState(() => _currentPage = 0);
     _searchFocus.requestFocus();
+  }
+
+  void _browseByLetterFromAlphabets(String letter) {
+    _searchController.clear();
+    setState(() {
+      _letter = letter;
+      _category = null;
+      _currentPage = 0;
+      _tab = 0;
+    });
+    _scrollDictionaryToTop();
+  }
+
+  void _scrollDictionaryToTop() {
+    if (_dictionaryScrollController.hasClients) {
+      _dictionaryScrollController.animateTo(
+        0,
+        duration: const Duration(milliseconds: 250),
+        curve: Curves.easeOut,
+      );
+    }
+  }
+
+  void _goToPage(int page) {
+    setState(() => _currentPage = page);
+    _scrollDictionaryToTop();
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_checkingOnboarding) {
+      return const Scaffold(
+        backgroundColor: OxfordColors.canvas,
+        body: Center(
+          child: AcdsLoader(
+            label: 'Amassoma Cultural & Development Society (ACDS)',
+          ),
+        ),
+      );
+    }
+
+    if (_showOnboarding) {
+      return OnboardingPage(onContinue: _completeOnboarding);
+    }
+
     final pages = [
-      _homePage(),
-      _browsePage(),
-      _savedPage(),
-      AiTutorPage(
-        messages: _tutorMessages,
-        mode: _tutorMode,
-        isLoading: _tutorLoading,
-        error: _tutorError,
-        personalWordCount: {..._savedIds, ..._recentIds}.length,
-        onModeChanged: (mode) => setState(() => _tutorMode = mode),
-        onSend: _sendTutorMessage,
-        onOpenSource: _openTutorSource,
+      _dictionaryPage(),
+      AlphabetsPage(
+        playingLetter: _playingAlphabet,
+        onPlayLetter: _playAlphabetSound,
+        onBrowseLetter: _browseByLetterFromAlphabets,
+      ),
+      SavedPage(
+        savedEntries: _savedEntries,
+        recentEntries: _recentEntries,
+        savedIds: _savedIds,
+        playingId: _playingId,
+        onOpenEntry: _openEntry,
+        onToggleSaved: _toggleSaved,
+        onPlayAudio: _playAudio,
+        onClearHistory: _clearHistory,
       ),
     ];
+
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 20,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        title: Row(
           children: [
-            Text('AMASSOMA DICTIONARY',
-                style: GoogleFonts.plusJakartaSans(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 1.1,
-                  color: ochre,
-                )),
-            Text('Amassoma · Bayelsa',
-                style: Theme.of(context).textTheme.titleSmall),
+            const AcdsLogo(size: 40),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Amassoma Dictionary',
+                    style: GoogleFonts.merriweather(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                    ),
+                  ),
+                  const Text(
+                    'COURTESY OF ACDS · IZON LEXICON',
+                    style: TextStyle(
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 1.0,
+                      color: Color(0xFFB7C9E2),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ],
         ),
         actions: [
           IconButton(
-            tooltip: 'Refresh dictionary',
-            onPressed: _loading ? null : () => _refresh(),
-            icon: const Icon(Icons.sync),
+            tooltip: 'About ACDS',
+            onPressed: _openAboutOnboarding,
+            icon: const Icon(Icons.info_outline, size: 21),
           ),
-          const SizedBox(width: 8),
+          if (_loading)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 10),
+              child: Center(
+                child: AcdsLoader(
+                  compact: true,
+                  onDark: true,
+                  label: null,
+                ),
+              ),
+            )
+          else
+            IconButton(
+              tooltip: 'Sync dictionary',
+              onPressed: () => _refresh(),
+              icon: const Icon(Icons.sync, size: 21),
+            ),
+          const SizedBox(width: 6),
         ],
       ),
       body: SafeArea(
         top: false,
-        child: AnimatedSwitcher(
-          duration: const Duration(milliseconds: 420),
-          reverseDuration: const Duration(milliseconds: 300),
-          switchInCurve: Curves.easeOutCubic,
-          switchOutCurve: Curves.easeInCubic,
-          transitionBuilder: (child, animation) {
-            final slide = Tween<Offset>(
-              begin: const Offset(0.12, 0),
-              end: Offset.zero,
-            ).animate(animation);
-            return FadeTransition(
-              opacity: animation,
-              child: SlideTransition(position: slide, child: child),
-            );
-          },
-          child: KeyedSubtree(
-            key: ValueKey(_tab),
-            child: IndexedStack(index: _tab, children: pages),
-          ),
-        ),
+        child: IndexedStack(index: _tab, children: pages),
       ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tab,
-        onDestinationSelected: (index) => setState(() => _tab = index),
-        destinations: const [
-          NavigationDestination(
-              icon: Icon(Icons.search),
-              selectedIcon: Icon(Icons.manage_search),
-              label: 'Search'),
-          NavigationDestination(
+      bottomNavigationBar: Container(
+        decoration: const BoxDecoration(
+          border: Border(top: BorderSide(color: OxfordColors.hairline)),
+        ),
+        child: NavigationBar(
+          selectedIndex: _tab,
+          onDestinationSelected: (index) => setState(() => _tab = index),
+          destinations: const [
+            NavigationDestination(
               icon: Icon(Icons.menu_book_outlined),
               selectedIcon: Icon(Icons.menu_book),
-              label: 'Browse'),
-          NavigationDestination(
+              label: 'Dictionary',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.record_voice_over_outlined),
+              selectedIcon: Icon(Icons.record_voice_over),
+              label: 'Alphabets',
+            ),
+            NavigationDestination(
               icon: Icon(Icons.bookmark_border),
               selectedIcon: Icon(Icons.bookmark),
-              label: 'Saved'),
-          NavigationDestination(
-              icon: Icon(Icons.auto_awesome_outlined),
-              selectedIcon: Icon(Icons.auto_awesome),
-              label: 'AI Tutor'),
-        ],
-      ),
-    );
-  }
-
-  Widget _homePage() {
-    final query = _searchController.text.trim();
-    return RefreshIndicator(
-      onRefresh: () => _refresh(showLoading: false),
-      color: ochre,
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
-        children: [
-          Text('A living record of Amassoma Language',
-              style: Theme.of(context).textTheme.headlineMedium),
-          const SizedBox(height: 6),
-          Text('Look up words and phrases in the Amassoma lexicon.',
-              style: Theme.of(context)
-                  .textTheme
-                  .bodyMedium
-                  ?.copyWith(color: const Color(0xFF65635D))),
-          const SizedBox(height: 20),
-          _searchPanel(),
-          if (query.isNotEmpty) ...[
-            const SizedBox(height: 20),
-            _sectionHeading('Search results',
-                trailing: '${_searchResults.length}'),
-            const SizedBox(height: 8),
-            if (_searchResults.isEmpty)
-              _emptyMessage('No matching entries in the approved lexicon.')
-            else
-              ..._searchResults.map(_entryTile),
-          ] else ...[
-            const SizedBox(height: 20),
-            if (_error != null) _errorNotice(),
-            if (_loading && _entries.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 40),
-                child: Center(child: CircularProgressIndicator(color: ochre)),
-              )
-            else if (_entries.isNotEmpty)
-              _featuredEntry(_entries.first)
-            else
-              _emptyMessage('No approved vocabulary is available yet.'),
-            const SizedBox(height: 24),
-            Row(children: [
-              Expanded(child: _sectionHeading('Recently viewed')),
-              TextButton.icon(
-                onPressed: () => setState(() => _tab = 1),
-                iconAlignment: IconAlignment.end,
-                icon: const Icon(Icons.arrow_forward, size: 16),
-                label: const Text('Browse'),
-              ),
-            ]),
-            const SizedBox(height: 8),
-            if (_recentEntries.isEmpty)
-              _emptyMessage('Words you open will appear here.')
-            else
-              ..._recentEntries.take(3).map(_entryTile),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _searchPanel() {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        border: Border.all(color: rule),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        SegmentedButton<bool>(
-          segments: const [
-            ButtonSegment(value: false, label: Text('Amassoma → English')),
-            ButtonSegment(value: true, label: Text('English → Amassoma')),
-          ],
-          selected: {_englishFirst},
-          showSelectedIcon: false,
-          onSelectionChanged: (selection) =>
-              setState(() => _englishFirst = selection.first),
-          style: ButtonStyle(
-            visualDensity: VisualDensity.compact,
-            textStyle: WidgetStateProperty.all(
-                const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
-          ),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _searchController,
-          focusNode: _searchFocus,
-          textInputAction: TextInputAction.search,
-          onChanged: (_) => setState(() {}),
-          decoration: InputDecoration(
-            hintText: _englishFirst
-                ? 'Search an English meaning...'
-                : 'Search Amassoma or English...',
-            prefixIcon: const Icon(Icons.search, color: ochre),
-            suffixIcon: _searchController.text.isEmpty
-                ? null
-                : IconButton(
-                    tooltip: 'Clear search',
-                    onPressed: () {
-                      _searchController.clear();
-                      setState(() {});
-                    },
-                    icon: const Icon(Icons.close),
-                  ),
-            filled: true,
-            fillColor: paper,
-            contentPadding: const EdgeInsets.symmetric(vertical: 14),
-            border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(6),
-                borderSide: BorderSide.none),
-          ),
-        ),
-        const SizedBox(height: 10),
-        Text('SPECIAL ORTHOGRAPHY',
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  color: const Color(0xFF75736C),
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.7,
-                )),
-        const SizedBox(height: 6),
-        SizedBox(
-          height: 40,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: _diacritics.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 6),
-            itemBuilder: (context, index) {
-              final value = _diacritics[index];
-              final label = value == '\u0301'
-                  ? '´'
-                  : value == '\u0300'
-                      ? '`'
-                      : value;
-              return SizedBox(
-                width: value.length > 1 ? 42 : 38,
-                child: OutlinedButton(
-                  onPressed: () => _insertDiacritic(value),
-                  style: OutlinedButton.styleFrom(
-                    padding: EdgeInsets.zero,
-                    backgroundColor: paper,
-                    foregroundColor: ink,
-                    side: const BorderSide(color: rule),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(5)),
-                  ),
-                  child: Text(label,
-                      style: const TextStyle(
-                          fontSize: 16, fontWeight: FontWeight.w600)),
-                ),
-              );
-            },
-          ),
-        ),
-      ]),
-    );
-  }
-
-  Widget _featuredEntry(DictionaryEntry entry) {
-    final saved = _savedIds.contains(entry.id);
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration:
-          BoxDecoration(color: ink, borderRadius: BorderRadius.circular(8)),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          const Icon(Icons.menu_book, size: 16, color: Color(0xFFFFC58F)),
-          const SizedBox(width: 7),
-          Expanded(
-              child: Text('FROM THE APPROVED LEXICON',
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: const Color(0xFFFFC58F),
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.7,
-                      ))),
-          IconButton(
-            tooltip: saved ? 'Remove saved word' : 'Save word',
-            onPressed: () => _toggleSaved(entry),
-            color: Colors.white,
-            icon: Icon(saved ? Icons.bookmark : Icons.bookmark_border),
-          ),
-        ]),
-        const SizedBox(height: 8),
-        Text(entry.word,
-            style: GoogleFonts.merriweather(
-              color: Colors.white,
-              fontSize: 25,
-              height: 1.35,
-              fontWeight: FontWeight.w700,
-            )),
-        if (entry.pronunciation?.isNotEmpty == true) ...[
-          const SizedBox(height: 5),
-          Text(entry.pronunciation!,
-              style: const TextStyle(color: Color(0xFFC8D0D1))),
-        ],
-        const SizedBox(height: 10),
-        Text(entry.translation,
-            style: const TextStyle(
-                color: Colors.white,
-                fontSize: 17,
-                height: 1.45,
-                fontWeight: FontWeight.w600)),
-        const SizedBox(height: 14),
-        Row(children: [
-          _categoryTag(entry.category, dark: true),
-          const Spacer(),
-          if (entry.audioUrl?.isNotEmpty == true)
-            IconButton.filledTonal(
-              tooltip:
-                  _playingId == entry.id ? 'Playing' : 'Play pronunciation',
-              onPressed: () => _playAudio(entry),
-              icon: Icon(
-                  _playingId == entry.id ? Icons.graphic_eq : Icons.volume_up),
+              label: 'Saved',
             ),
-          const SizedBox(width: 8),
-          TextButton(
-            onPressed: () => _openEntry(entry),
-            style: TextButton.styleFrom(foregroundColor: Colors.white),
-            child: const Text('Open entry  →'),
-          ),
-        ]),
-      ]),
+          ],
+        ),
+      ),
     );
   }
 
-  Widget _browsePage() {
+  Widget _dictionaryPage() {
+    final query = _searchController.text.trim();
     final categories = _entries.map((entry) => entry.category).toSet().toList()
       ..sort();
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
-      children: [
-        Text('Browse the lexicon',
-            style: Theme.of(context).textTheme.headlineMedium),
-        const SizedBox(height: 6),
-        Text('Explore approved entries by initial or category.',
-            style: Theme.of(context)
-                .textTheme
-                .bodyMedium
-                ?.copyWith(color: const Color(0xFF65635D))),
-        if (_error != null) ...[const SizedBox(height: 16), _errorNotice()],
-        const SizedBox(height: 18),
-        _sectionHeading('ORTHOGRAPHIC INDEX'),
-        const SizedBox(height: 9),
-        Wrap(spacing: 7, runSpacing: 7, children: [
-          _letterChip(null, 'All'),
-          ..._alphabetAudio.keys.map((value) => _letterChip(value, value)),
-        ]),
-        if (categories.isNotEmpty) ...[
-          const SizedBox(height: 22),
-          _sectionHeading('CATEGORIES'),
-          const SizedBox(height: 8),
-          Wrap(spacing: 8, runSpacing: 8, children: [
-            _categoryChip(null, 'All types'),
-            ...categories.map((value) => _categoryChip(value, value)),
-          ]),
-        ],
-        const SizedBox(height: 20),
-        _sectionHeading(
-            _letter == null ? 'Entries' : 'Words beginning with $_letter',
-            trailing: '${_browseEntries.length}'),
-        const SizedBox(height: 8),
-        if (_browseEntries.isEmpty)
-          _emptyMessage(_entries.isEmpty
-              ? 'No approved words are available yet.'
-              : 'No approved entries match these filters.')
-        else
-          ..._browseEntries.map(_entryTile),
-      ],
-    );
-  }
+    final activeItems = query.isNotEmpty ? _searchResults : _browseEntries;
+    final totalPages =
+        activeItems.isEmpty ? 1 : (activeItems.length / _pageSize).ceil();
+    final safePage = _currentPage.clamp(0, totalPages - 1);
+    final startIndex = safePage * _pageSize;
+    final endIndex = (startIndex + _pageSize).clamp(0, activeItems.length);
+    final pagedItems = activeItems.isEmpty
+        ? const <DictionaryEntry>[]
+        : activeItems.sublist(startIndex, endIndex);
 
-  Widget _letterChip(String? value, String label) {
-    final selected = _letter == value;
-    return Container(
-      width: value == null ? 64 : 74,
-      height: 42,
-      padding: const EdgeInsets.symmetric(horizontal: 3),
-      decoration: BoxDecoration(
-        color: selected ? ink : Colors.white,
-        border: Border.all(color: selected ? ink : rule),
-        borderRadius: BorderRadius.circular(5),
-      ),
-      child: Row(children: [
+    return Column(
+      children: [
+        _searchHeader(),
         Expanded(
-          child: TextButton(
-            onPressed: () => setState(() => _letter = value),
-            style: TextButton.styleFrom(
-              foregroundColor: selected ? Colors.white : ink,
-              minimumSize: Size.zero,
-              padding: const EdgeInsets.symmetric(horizontal: 3),
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(label,
-                  style: const TextStyle(
-                      fontSize: 13, fontWeight: FontWeight.w700)),
+          child: RefreshIndicator(
+            onRefresh: () => _refresh(showLoading: false),
+            color: OxfordColors.navy,
+            child: CustomScrollView(
+              controller: _dictionaryScrollController,
+              physics: const AlwaysScrollableScrollPhysics(),
+              slivers: [
+                if (_error != null) SliverToBoxAdapter(child: _errorNotice()),
+                if (_loading && _entries.isNotEmpty)
+                  SliverToBoxAdapter(
+                    child: Container(
+                      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: OxfordColors.surface,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: OxfordColors.hairline),
+                      ),
+                      child: const Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          AcdsLoader(compact: true, label: null),
+                          SizedBox(width: 12),
+                          Text(
+                            'Updating lexicon...',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: OxfordColors.mutedInk,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                if (query.isNotEmpty) ...[
+                  SliverToBoxAdapter(
+                    child: _listSectionHeader(
+                      'Search results',
+                      trailing: '${_searchResults.length} found',
+                    ),
+                  ),
+                  if (_searchResults.isEmpty)
+                    SliverToBoxAdapter(
+                      child: _emptyNotice(
+                        'No matching entries for "$query". Try switching Amassoma ↔ English or check the spelling.',
+                      ),
+                    )
+                  else ...[
+                    _sliverEntryList(
+                      pagedItems,
+                      englishPrimary: _englishFirst,
+                    ),
+                    if (totalPages > 1)
+                      SliverToBoxAdapter(
+                        child: _paginationBar(
+                          page: safePage,
+                          totalPages: totalPages,
+                          startItem: startIndex + 1,
+                          endItem: endIndex,
+                          totalItems: activeItems.length,
+                        ),
+                      ),
+                  ],
+                ] else ...[
+                  if (_loading && _entries.isEmpty)
+                    const SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(vertical: 48),
+                        child: Center(child: AcdsLoader()),
+                      ),
+                    )
+                  else ...[
+                    if (_wordOfTheDay != null &&
+                        _letter == null &&
+                        safePage == 0)
+                      SliverToBoxAdapter(
+                        child: _wordOfTheDayCard(_wordOfTheDay!),
+                      ),
+                    SliverToBoxAdapter(
+                      child: _listSectionHeader(
+                        _letter == null
+                            ? 'A–Z Dictionary'
+                            : 'Words starting with $_letter',
+                        trailing: '${_browseEntries.length} words',
+                      ),
+                    ),
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: _azFilterBar(categories),
+                      ),
+                    ),
+                    if (_browseEntries.isEmpty)
+                      SliverToBoxAdapter(
+                        child: _emptyNotice(
+                          _entries.isEmpty
+                              ? 'No approved vocabulary is available yet.'
+                              : 'No words match this filter.',
+                        ),
+                      )
+                    else ...[
+                      _sliverEntryList(pagedItems),
+                      if (totalPages > 1)
+                        SliverToBoxAdapter(
+                          child: _paginationBar(
+                            page: safePage,
+                            totalPages: totalPages,
+                            startItem: startIndex + 1,
+                            endItem: endIndex,
+                            totalItems: activeItems.length,
+                          ),
+                        ),
+                    ],
+                  ],
+                ],
+                SliverToBoxAdapter(child: _acdsColophon()),
+                const SliverToBoxAdapter(child: SizedBox(height: 28)),
+              ],
             ),
           ),
         ),
-        if (value != null)
-          IconButton(
-            tooltip: 'Play $label sound',
-            onPressed: () => _playAlphabetSound(value),
-            visualDensity: VisualDensity.compact,
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints.tightFor(width: 28, height: 36),
-            color: _playingAlphabet == value ? ochre : const Color(0xFF77756E),
-            icon: Icon(
-              _playingAlphabet == value ? Icons.graphic_eq : Icons.volume_up,
-              size: 16,
+      ],
+    );
+  }
+
+  Widget _searchHeader() {
+    return Container(
+      color: OxfordColors.navy,
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            decoration: BoxDecoration(
+              color: OxfordColors.surface,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              children: [
+                const SizedBox(width: 12),
+                const Icon(
+                  Icons.search,
+                  color: OxfordColors.mutedInk,
+                  size: 20,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    controller: _searchController,
+                    focusNode: _searchFocus,
+                    textInputAction: TextInputAction.search,
+                    onChanged: (_) => setState(() => _currentPage = 0),
+                    style: const TextStyle(
+                      fontSize: 15,
+                      color: OxfordColors.ink,
+                    ),
+                    decoration: InputDecoration(
+                      hintText: _englishFirst
+                          ? 'Search English → Amassoma...'
+                          : 'Search Amassoma → English...',
+                      hintStyle: const TextStyle(
+                        color: OxfordColors.mutedInk,
+                        fontSize: 14.5,
+                      ),
+                      border: InputBorder.none,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 13),
+                    ),
+                  ),
+                ),
+                if (_searchController.text.isNotEmpty)
+                  IconButton(
+                    tooltip: 'Clear search',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () {
+                      _searchController.clear();
+                      setState(() => _currentPage = 0);
+                    },
+                    icon: const Icon(
+                      Icons.close,
+                      size: 19,
+                      color: OxfordColors.mutedInk,
+                    ),
+                  ),
+                IconButton(
+                  tooltip: 'Special Amassoma letters',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => setState(
+                    () => _showOrthographyBar = !_showOrthographyBar,
+                  ),
+                  icon: Icon(
+                    Icons.keyboard_alt_outlined,
+                    size: 20,
+                    color: _showOrthographyBar
+                        ? OxfordColors.navy
+                        : OxfordColors.mutedInk,
+                  ),
+                ),
+              ],
             ),
           ),
-      ]),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              _directionPill(
+                label: 'Amassoma → English',
+                selected: !_englishFirst,
+                onTap: () => setState(() {
+                  _englishFirst = false;
+                  _currentPage = 0;
+                }),
+              ),
+              const SizedBox(width: 8),
+              _directionPill(
+                label: 'English → Amassoma',
+                selected: _englishFirst,
+                onTap: () => setState(() {
+                  _englishFirst = true;
+                  _currentPage = 0;
+                }),
+              ),
+            ],
+          ),
+          if (_showOrthographyBar) ...[
+            const SizedBox(height: 10),
+            SizedBox(
+              height: 34,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _diacritics.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 6),
+                itemBuilder: (context, index) {
+                  final value = _diacritics[index];
+                  final label = value == '\u0301'
+                      ? '´'
+                      : value == '\u0300'
+                          ? '`'
+                          : value;
+                  return SizedBox(
+                    width: value.length > 1 ? 42 : 34,
+                    child: OutlinedButton(
+                      onPressed: () => _insertDiacritic(value),
+                      style: OutlinedButton.styleFrom(
+                        padding: EdgeInsets.zero,
+                        backgroundColor: OxfordColors.navyDark,
+                        foregroundColor: Colors.white,
+                        side: const BorderSide(color: Color(0xFF2B4C77)),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                      ),
+                      child: Text(
+                        label,
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 
-  Widget _categoryChip(String? value, String label) {
-    final selected = _category == value;
-    return FilterChip(
-      label: Text(label),
-      selected: selected,
-      showCheckmark: false,
-      onSelected: (_) => setState(() => _category = value),
-      labelStyle: TextStyle(
-          color: selected ? ochre : ink,
-          fontSize: 12,
-          fontWeight: FontWeight.w600),
-      backgroundColor: Colors.white,
-      selectedColor: const Color(0xFFF5E8D8),
-      side: BorderSide(color: selected ? ochre : rule),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
+  Widget _directionPill({
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+        decoration: BoxDecoration(
+          color: selected ? Colors.white : Colors.white.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w700,
+            color: selected ? OxfordColors.navy : const Color(0xFFD0DCEB),
+          ),
+        ),
+      ),
     );
   }
 
-  Widget _savedPage() {
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+  Widget _wordOfTheDayCard(DictionaryEntry entry) {
+    final saved = _savedIds.contains(entry.id);
+    final playing = _playingId == entry.id;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+      child: Material(
+        color: OxfordColors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: const BorderSide(color: OxfordColors.hairline),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => _openEntry(entry),
+          child: Container(
+            decoration: const BoxDecoration(
+              border: Border(
+                left: BorderSide(color: OxfordColors.navy, width: 4),
+              ),
+            ),
+            padding: const EdgeInsets.fromLTRB(16, 14, 10, 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: OxfordColors.blueTint,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: const Text(
+                        'WORD OF THE DAY',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.8,
+                          color: OxfordColors.navy,
+                        ),
+                      ),
+                    ),
+                    const Spacer(),
+                    if (entry.audioUrl?.isNotEmpty == true)
+                      IconButton(
+                        tooltip: playing ? 'Playing' : 'Listen',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => _playAudio(entry),
+                        color: OxfordColors.blue,
+                        icon: Icon(
+                          playing ? Icons.graphic_eq : Icons.volume_up_outlined,
+                          size: 20,
+                        ),
+                      ),
+                    IconButton(
+                      tooltip: saved ? 'Remove bookmark' : 'Bookmark word',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _toggleSaved(entry),
+                      color: saved ? OxfordColors.gold : OxfordColors.mutedInk,
+                      icon: Icon(
+                        saved ? Icons.bookmark : Icons.bookmark_border,
+                        size: 20,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  entry.word,
+                  style: GoogleFonts.merriweather(
+                    fontSize: 23,
+                    fontWeight: FontWeight.w700,
+                    color: OxfordColors.ink,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Wrap(
+                  spacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      entry.category.toLowerCase(),
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontStyle: FontStyle.italic,
+                        color: OxfordColors.blue,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    if (entry.pronunciation?.isNotEmpty == true)
+                      Text(
+                        entry.pronunciation!,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          color: OxfordColors.mutedInk,
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  entry.translation,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    height: 1.45,
+                    color: OxfordColors.ink,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                const Row(
+                  children: [
+                    Text(
+                      'View full entry',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: OxfordColors.blue,
+                      ),
+                    ),
+                    SizedBox(width: 4),
+                    Icon(
+                      Icons.arrow_forward,
+                      size: 14,
+                      color: OxfordColors.blue,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _azFilterBar(List<String> categories) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Saved vocabulary',
-            style: Theme.of(context).textTheme.headlineMedium),
-        const SizedBox(height: 6),
-        Text('Your personal word list stays on this device.',
-            style: Theme.of(context)
-                .textTheme
-                .bodyMedium
-                ?.copyWith(color: const Color(0xFF65635D))),
-        const SizedBox(height: 20),
-        if (_savedEntries.isEmpty)
-          _emptyMessage('Save an entry to build your personal collection.')
-        else ...[
-          _sectionHeading('YOUR COLLECTION',
-              trailing: '${_savedEntries.length}'),
+        SizedBox(
+          height: 36,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            children: [
+              _letterFilterPill(null, 'All'),
+              ...amassomaAlphabet.map(
+                (letter) => _letterFilterPill(letter.upper, letter.upper),
+              ),
+            ],
+          ),
+        ),
+        if (categories.length > 1) ...[
           const SizedBox(height: 8),
-          ..._savedEntries.map(_entryTile),
+          SizedBox(
+            height: 32,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              children: [
+                _categoryFilterPill(null, 'All types'),
+                ...categories.map((cat) => _categoryFilterPill(cat, cat)),
+              ],
+            ),
+          ),
         ],
       ],
     );
   }
 
-  Widget _entryTile(DictionaryEntry entry) {
-    final saved = _savedIds.contains(entry.id);
-    return Container(
-      margin: const EdgeInsets.only(bottom: 9),
-      decoration: BoxDecoration(
-          color: Colors.white,
-          border: Border.all(color: rule),
-          borderRadius: BorderRadius.circular(7)),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(7),
-        onTap: () => _openEntry(entry),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 13, 8, 13),
-          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Expanded(
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                  Wrap(
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 8,
-                      runSpacing: 4,
-                      children: [
-                        Text(entry.word,
-                            style: GoogleFonts.merriweather(
-                                fontSize: 17,
-                                height: 1.4,
-                                fontWeight: FontWeight.w700,
-                                color: ink)),
-                        _categoryTag(entry.category),
-                      ]),
-                  if (entry.pronunciation?.isNotEmpty == true) ...[
-                    const SizedBox(height: 3),
-                    Text(entry.pronunciation!,
-                        style: const TextStyle(
-                            fontSize: 12, color: Color(0xFF77756E))),
-                  ],
-                  const SizedBox(height: 6),
-                  Text(entry.translation,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 14, height: 1.45)),
-                ])),
-            if (entry.audioUrl?.isNotEmpty == true)
-              IconButton(
-                tooltip: 'Play pronunciation',
-                visualDensity: VisualDensity.compact,
-                onPressed: () => _playAudio(entry),
-                color: ochre,
-                icon: Icon(_playingId == entry.id
-                    ? Icons.graphic_eq
-                    : Icons.volume_up_outlined),
-              ),
-            IconButton(
-              tooltip: saved ? 'Remove saved word' : 'Save word',
-              visualDensity: VisualDensity.compact,
-              onPressed: () => _toggleSaved(entry),
-              color: saved ? ochre : const Color(0xFF77756E),
-              icon: Icon(saved ? Icons.bookmark : Icons.bookmark_border),
-            ),
-          ]),
+  Widget _letterFilterPill(String? value, String label) {
+    final selected = _letter == value;
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: OutlinedButton(
+        onPressed: () => setState(() {
+          _letter = value;
+          _currentPage = 0;
+        }),
+        style: OutlinedButton.styleFrom(
+          backgroundColor: selected ? OxfordColors.navy : OxfordColors.surface,
+          foregroundColor: selected ? Colors.white : OxfordColors.ink,
+          side: BorderSide(
+            color: selected ? OxfordColors.navy : OxfordColors.hairline,
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          minimumSize: const Size(38, 34),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(6),
+          ),
+        ),
+        child: Text(
+          label,
+          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
         ),
       ),
     );
   }
 
-  Widget _entryDetails(DictionaryEntry entry) {
-    return Container(
-      constraints:
-          BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.82),
-      decoration: const BoxDecoration(
-          color: paper,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(14))),
-      child: SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(
-            22, 12, 22, MediaQuery.viewInsetsOf(context).bottom + 28),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Center(
-              child: Container(
-                  width: 38,
-                  height: 4,
-                  decoration: BoxDecoration(
-                      color: const Color(0xFFCDC7BC),
-                      borderRadius: BorderRadius.circular(4)))),
-          const SizedBox(height: 22),
-          Row(children: [
-            Expanded(child: _categoryTag(entry.category)),
-            IconButton(
-              tooltip: _savedIds.contains(entry.id)
-                  ? 'Remove saved word'
-                  : 'Save word',
-              onPressed: () => _toggleSaved(entry),
-              color: ochre,
-              icon: Icon(_savedIds.contains(entry.id)
-                  ? Icons.bookmark
-                  : Icons.bookmark_border),
-            ),
-            IconButton(
-                tooltip: 'Close entry',
-                onPressed: () => Navigator.of(context).pop(),
-                icon: const Icon(Icons.close)),
-          ]),
-          const SizedBox(height: 8),
-          Text(entry.word,
-              style: GoogleFonts.merriweather(
-                  fontSize: 28,
-                  height: 1.4,
-                  fontWeight: FontWeight.w700,
-                  color: ink)),
-          if (entry.pronunciation?.isNotEmpty == true) ...[
-            const SizedBox(height: 8),
-            Text(entry.pronunciation!,
-                style: const TextStyle(color: Color(0xFF65635D), fontSize: 14)),
-          ],
-          const SizedBox(height: 20),
-          const Divider(color: rule),
-          const SizedBox(height: 12),
-          Text('MEANING',
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  color: ochre, fontWeight: FontWeight.w700, letterSpacing: 1)),
-          const SizedBox(height: 8),
-          Text(entry.translation,
-              style: Theme.of(context)
-                  .textTheme
-                  .bodyLarge
-                  ?.copyWith(fontSize: 18, color: ink)),
-          if (entry.authorUsername?.isNotEmpty == true) ...[
-            const SizedBox(height: 16),
-            Text('Contributed by ${entry.authorUsername}',
-                style: const TextStyle(fontSize: 12, color: Color(0xFF77756E))),
-          ],
-          if (entry.audioUrl?.isNotEmpty == true) ...[
-            const SizedBox(height: 22),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                onPressed: () => _playAudio(entry),
-                icon: Icon(_playingId == entry.id
-                    ? Icons.graphic_eq
-                    : Icons.volume_up),
-                label: Text(_playingId == entry.id
-                    ? 'Playing pronunciation'
-                    : 'Play pronunciation'),
-                style: FilledButton.styleFrom(
-                    backgroundColor: ink,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(6))),
-              ),
-            ),
-          ],
-        ]),
+  Widget _categoryFilterPill(String? value, String label) {
+    final selected = _category == value;
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: FilterChip(
+        label: Text(label),
+        selected: selected,
+        showCheckmark: false,
+        visualDensity: VisualDensity.compact,
+        onSelected: (_) => setState(() {
+          _category = value;
+          _currentPage = 0;
+        }),
+        labelStyle: TextStyle(
+          color: selected ? OxfordColors.navy : OxfordColors.mutedInk,
+          fontSize: 11.5,
+          fontWeight: FontWeight.w600,
+        ),
+        backgroundColor: OxfordColors.surface,
+        selectedColor: OxfordColors.blueTint,
+        side: BorderSide(
+          color: selected ? OxfordColors.blue : OxfordColors.hairline,
+        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       ),
     );
   }
 
-  Widget _categoryTag(String category, {bool dark = false}) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-      decoration: BoxDecoration(
-          color: dark ? const Color(0xFF344149) : const Color(0xFFF6E8D9),
-          borderRadius: BorderRadius.circular(4)),
-      child: Text(category.toUpperCase(),
-          style: TextStyle(
-            color: dark ? const Color(0xFFFFC58F) : ochre,
-            fontSize: 9,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 0.45,
-          )),
+  Widget _listSectionHeader(String title, {String? trailing}) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 18, 16, 10),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              title,
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    color: OxfordColors.navy,
+                  ),
+            ),
+          ),
+          if (trailing != null)
+            Text(
+              trailing,
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: OxfordColors.mutedInk,
+              ),
+            ),
+        ],
+      ),
     );
   }
 
-  Widget _sectionHeading(String title, {String? trailing}) {
-    return Row(children: [
-      Expanded(
-          child: Text(title,
-              style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                  color: ink,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.4))),
-      if (trailing != null)
-        Text(trailing,
-            style: const TextStyle(
-                color: Color(0xFF77756E),
-                fontSize: 12,
-                fontWeight: FontWeight.w600)),
-    ]);
+  Widget _sliverEntryList(
+    List<DictionaryEntry> entries, {
+    bool englishPrimary = false,
+  }) {
+    return SliverPadding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      sliver: SliverList.builder(
+        itemCount: entries.length,
+        itemBuilder: (context, index) {
+          final entry = entries[index];
+          final isFirst = index == 0;
+          final isLast = index == entries.length - 1;
+          final radius = BorderRadius.vertical(
+            top: isFirst ? const Radius.circular(10) : Radius.zero,
+            bottom: isLast ? const Radius.circular(10) : Radius.zero,
+          );
+          return Container(
+            decoration: BoxDecoration(
+              color: OxfordColors.surface,
+              borderRadius: radius,
+              border: Border(
+                left: const BorderSide(color: OxfordColors.hairline),
+                right: const BorderSide(color: OxfordColors.hairline),
+                top: isFirst
+                    ? const BorderSide(color: OxfordColors.hairline)
+                    : BorderSide.none,
+                bottom: isLast
+                    ? const BorderSide(color: OxfordColors.hairline)
+                    : BorderSide.none,
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Material(
+              color: Colors.transparent,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  EntryListTile(
+                    entry: entry,
+                    isSaved: _savedIds.contains(entry.id),
+                    isPlaying: _playingId == entry.id,
+                    englishPrimary: englishPrimary,
+                    onTap: () => _openEntry(entry),
+                    onToggleSaved: () => _toggleSaved(entry),
+                    onPlayAudio: entry.audioUrl?.isNotEmpty == true
+                        ? () => _playAudio(entry)
+                        : null,
+                  ),
+                  if (!isLast) const Divider(indent: 16),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
-  Widget _emptyMessage(String message) {
+  Widget _paginationBar({
+    required int page,
+    required int totalPages,
+    required int startItem,
+    required int endItem,
+    required int totalItems,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: OxfordColors.surface,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: OxfordColors.hairline),
+        ),
+        child: Row(
+          children: [
+            OutlinedButton.icon(
+              onPressed: page > 0 ? () => _goToPage(page - 1) : null,
+              icon: const Icon(Icons.chevron_left, size: 18),
+              label: const Text('Previous'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: OxfordColors.navy,
+                side: const BorderSide(color: OxfordColors.hairline),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                visualDensity: VisualDensity.compact,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(7),
+                ),
+              ),
+            ),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Page ${page + 1} of $totalPages',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: OxfordColors.navy,
+                    ),
+                  ),
+                  Text(
+                    '$startItem–$endItem of $totalItems',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: OxfordColors.mutedInk,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            OutlinedButton.icon(
+              onPressed:
+                  page < totalPages - 1 ? () => _goToPage(page + 1) : null,
+              iconAlignment: IconAlignment.end,
+              icon: const Icon(Icons.chevron_right, size: 18),
+              label: const Text('Next'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: OxfordColors.navy,
+                side: const BorderSide(color: OxfordColors.hairline),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                visualDensity: VisualDensity.compact,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(7),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _acdsColophon() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
+      child: Material(
+        color: OxfordColors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: const BorderSide(color: OxfordColors.hairline),
+        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: _openAboutOnboarding,
+          child: const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(
+              children: [
+                AcdsLogo(
+                  size: 42,
+                  backgroundColor: OxfordColors.navy,
+                ),
+                SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    'A product of Amassoma Cultural & Development Society (ACDS)',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: OxfordColors.mutedInk,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+                Icon(
+                  Icons.chevron_right,
+                  size: 18,
+                  color: OxfordColors.mutedInk,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _emptyNotice(String message) {
     return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(16),
+      margin: const EdgeInsets.symmetric(horizontal: 16),
+      padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-          color: paperInset,
-          borderRadius: BorderRadius.circular(7),
-          border: Border.all(color: rule)),
-      child: Text(message,
-          style: const TextStyle(color: Color(0xFF65635D), height: 1.5)),
+        color: OxfordColors.surface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: OxfordColors.hairline),
+      ),
+      child: Text(
+        message,
+        style: const TextStyle(
+          color: OxfordColors.mutedInk,
+          height: 1.45,
+        ),
+      ),
     );
   }
 
   Widget _errorNotice() {
     return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.fromLTRB(12, 9, 4, 9),
+      margin: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+      padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
       decoration: BoxDecoration(
-          color: const Color(0xFFFFF0E8),
-          border: Border.all(color: const Color(0xFFE8C5B0)),
-          borderRadius: BorderRadius.circular(6)),
-      child: Row(children: [
-        const Icon(Icons.cloud_off, size: 18, color: ochre),
-        const SizedBox(width: 9),
-        Expanded(
+        color: OxfordColors.errorBg,
+        border: Border.all(color: OxfordColors.errorBorder),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.cloud_off, size: 18, color: OxfordColors.errorInk),
+          const SizedBox(width: 9),
+          Expanded(
             child: Text(
-          _entries.isEmpty
-              ? 'Could not reach the dictionary. $_error'
-              : 'Offline: showing saved dictionary data.',
-          style: const TextStyle(fontSize: 12, height: 1.4),
-        )),
-        IconButton(
+              _entries.isEmpty
+                  ? 'Could not reach the dictionary. $_error'
+                  : 'Offline mode: showing saved dictionary entries.',
+              style: const TextStyle(
+                fontSize: 12.5,
+                color: OxfordColors.errorInk,
+                height: 1.35,
+              ),
+            ),
+          ),
+          IconButton(
             tooltip: 'Retry',
             visualDensity: VisualDensity.compact,
             onPressed: () => _refresh(),
-            icon: const Icon(Icons.refresh, size: 19)),
-      ]),
+            icon: const Icon(
+              Icons.refresh,
+              size: 19,
+              color: OxfordColors.errorInk,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
