@@ -46,7 +46,7 @@ class NotificationService {
     );
 
     await _instance.initialize(
-      settings: const InitializationSettings(
+      const InitializationSettings(
         android: androidSettings,
         iOS: darwinSettings,
       ),
@@ -126,7 +126,7 @@ class NotificationService {
     if (!enabled || kIsWeb) return;
     await initialize();
     for (var i = 0; i <= _scheduledDays; i++) {
-      await _instance.cancel(id: _baseNotificationId + i);
+      await _instance.cancel(_baseNotificationId + i);
     }
   }
 
@@ -160,11 +160,11 @@ class NotificationService {
           : entry.translation;
 
       await _instance.zonedSchedule(
-        id: _baseNotificationId + offset - 1,
-        title: 'Word of the Day: ${entry.word}',
-        body: body,
-        scheduledDate: tz.TZDateTime.from(targetDate, tz.UTC),
-        notificationDetails: details,
+        _baseNotificationId + offset - 1,
+        'Word of the Day: ${entry.word}',
+        body,
+        tz.TZDateTime.from(targetDate, tz.UTC),
+        details,
         androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
         payload: entry.id,
         matchDateTimeComponents:
