@@ -5,6 +5,7 @@ import 'package:google_fonts/google_fonts.dart';
 
 import '../models/dictionary_entry.dart';
 import '../theme/oxford_theme.dart';
+import '../widgets/explanation_sheet.dart';
 
 class EntryDetailPage extends StatelessWidget {
   const EntryDetailPage({
@@ -16,6 +17,8 @@ class EntryDetailPage extends StatelessWidget {
     required this.onToggleSaved,
     required this.onPlayAudio,
     required this.onOpenEntry,
+    this.sharingIdListenable,
+    this.onShareEntry,
   });
 
   final DictionaryEntry entry;
@@ -25,6 +28,8 @@ class EntryDetailPage extends StatelessWidget {
   final ValueChanged<DictionaryEntry> onToggleSaved;
   final ValueChanged<DictionaryEntry> onPlayAudio;
   final ValueChanged<DictionaryEntry> onOpenEntry;
+  final ValueListenable<String?>? sharingIdListenable;
+  final ValueChanged<DictionaryEntry>? onShareEntry;
 
   Future<void> _copyEntry(BuildContext context) async {
     final buffer = StringBuffer()..writeln(entry.word);
@@ -49,6 +54,28 @@ class EntryDetailPage extends StatelessWidget {
           style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
         ),
         actions: [
+          if (onShareEntry != null)
+            ValueListenableBuilder<String?>(
+              valueListenable:
+                  sharingIdListenable ?? const AlwaysStoppedAnimation(null),
+              builder: (context, sharingId, _) {
+                final isSharing = sharingId == entry.id;
+                return IconButton(
+                  tooltip: 'Share entry',
+                  onPressed: isSharing ? null : () => onShareEntry!(entry),
+                  icon: isSharing
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.share_outlined, size: 20),
+                );
+              },
+            ),
           IconButton(
             tooltip: 'Copy entry',
             onPressed: () => _copyEntry(context),
@@ -99,7 +126,9 @@ class EntryDetailPage extends StatelessWidget {
                   ),
                 ),
                 if (entry.pronunciation?.isNotEmpty == true ||
-                    entry.audioUrl?.isNotEmpty == true) ...[
+                    entry.audioUrl?.isNotEmpty == true ||
+                    entry.explanation?.isNotEmpty == true ||
+                    onShareEntry != null) ...[
                   const SizedBox(height: 12),
                   Wrap(
                     crossAxisAlignment: WrapCrossAlignment.center,
@@ -138,6 +167,67 @@ class EntryDetailPage extends StatelessWidget {
                               ),
                             );
                           },
+                        ),
+                      if (onShareEntry != null)
+                        ValueListenableBuilder<String?>(
+                          valueListenable: sharingIdListenable ??
+                              const AlwaysStoppedAnimation(null),
+                          builder: (context, sharingId, _) {
+                            final isSharing = sharingId == entry.id;
+                            return OutlinedButton.icon(
+                              onPressed: isSharing
+                                  ? null
+                                  : () => onShareEntry!(entry),
+                              icon: isSharing
+                                  ? const SizedBox(
+                                      width: 15,
+                                      height: 15,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.share_outlined, size: 17),
+                              label: Text(isSharing ? 'Sharing...' : 'Share'),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: OxfordColors.navy,
+                                backgroundColor: OxfordColors.canvas,
+                                side: const BorderSide(
+                                  color: OxfordColors.hairline,
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 8,
+                                ),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(20),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      if (entry.explanation?.isNotEmpty == true)
+                        OutlinedButton.icon(
+                          onPressed: () => showExplanationSheet(context, entry),
+                          icon: const Icon(Icons.info_outline, size: 17),
+                          label: const Text('Explanation'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: OxfordColors.navy,
+                            backgroundColor: OxfordColors.canvas,
+                            side: const BorderSide(
+                              color: OxfordColors.hairline,
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                          ),
                         ),
                       if (entry.pronunciation?.isNotEmpty == true)
                         Text(

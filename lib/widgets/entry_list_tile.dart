@@ -3,6 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 
 import '../models/dictionary_entry.dart';
 import '../theme/oxford_theme.dart';
+import 'explanation_sheet.dart';
 
 class EntryListTile extends StatelessWidget {
   const EntryListTile({
@@ -13,6 +14,8 @@ class EntryListTile extends StatelessWidget {
     required this.onTap,
     required this.onToggleSaved,
     this.onPlayAudio,
+    this.onShare,
+    this.isSharing = false,
     this.englishPrimary = false,
   });
 
@@ -22,6 +25,8 @@ class EntryListTile extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback onToggleSaved;
   final VoidCallback? onPlayAudio;
+  final VoidCallback? onShare;
+  final bool isSharing;
   final bool englishPrimary;
 
   @override
@@ -93,6 +98,35 @@ class EntryListTile extends StatelessWidget {
                           : const Color(0xFF334155),
                     ),
                   ),
+                  if (entry.explanation?.isNotEmpty == true) ...[
+                    const SizedBox(height: 6),
+                    InkWell(
+                      onTap: () => showExplanationSheet(context, entry),
+                      borderRadius: BorderRadius.circular(12),
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 2),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.info_outline,
+                              size: 14,
+                              color: OxfordColors.blue,
+                            ),
+                            SizedBox(width: 4),
+                            Text(
+                              'Explanation',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: OxfordColors.blue,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -100,6 +134,8 @@ class EntryListTile extends StatelessWidget {
               IconButton(
                 tooltip: isPlaying ? 'Playing pronunciation' : 'Listen',
                 visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 36),
+                padding: const EdgeInsets.all(6),
                 onPressed: onPlayAudio,
                 color: OxfordColors.blue,
                 icon: Icon(
@@ -107,9 +143,27 @@ class EntryListTile extends StatelessWidget {
                   size: 20,
                 ),
               ),
+            if (onShare != null)
+              IconButton(
+                tooltip: 'Share word',
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 36),
+                padding: const EdgeInsets.all(6),
+                onPressed: isSharing ? null : onShare,
+                color: OxfordColors.mutedInk,
+                icon: isSharing
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.share_outlined, size: 19),
+              ),
             IconButton(
               tooltip: isSaved ? 'Remove bookmark' : 'Bookmark word',
               visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 36),
+              padding: const EdgeInsets.all(6),
               onPressed: onToggleSaved,
               color: isSaved ? OxfordColors.gold : OxfordColors.mutedInk,
               icon: Icon(

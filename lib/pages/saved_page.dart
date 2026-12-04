@@ -16,6 +16,8 @@ class SavedPage extends StatefulWidget {
     required this.onToggleSaved,
     required this.onPlayAudio,
     required this.onClearHistory,
+    this.sharingId,
+    this.onShareEntry,
   });
 
   final List<DictionaryEntry> savedEntries;
@@ -26,6 +28,8 @@ class SavedPage extends StatefulWidget {
   final ValueChanged<DictionaryEntry> onToggleSaved;
   final ValueChanged<DictionaryEntry> onPlayAudio;
   final VoidCallback onClearHistory;
+  final String? sharingId;
+  final ValueChanged<DictionaryEntry>? onShareEntry;
 
   @override
   State<SavedPage> createState() => _SavedPageState();
@@ -176,10 +180,14 @@ class _SavedPageState extends State<SavedPage> {
                         entry: entry,
                         isSaved: widget.savedIds.contains(entry.id),
                         isPlaying: widget.playingId == entry.id,
+                        isSharing: widget.sharingId == entry.id,
                         onTap: () => widget.onOpenEntry(entry),
                         onToggleSaved: () => widget.onToggleSaved(entry),
                         onPlayAudio: entry.audioUrl?.isNotEmpty == true
                             ? () => widget.onPlayAudio(entry)
+                            : null,
+                        onShare: widget.onShareEntry != null
+                            ? () => widget.onShareEntry!(entry)
                             : null,
                       ),
                     );

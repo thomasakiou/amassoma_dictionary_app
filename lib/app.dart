@@ -12,20 +12,30 @@ import 'pages/alphabets_page.dart';
 import 'pages/entry_detail_page.dart';
 import 'pages/onboarding_page.dart';
 import 'pages/saved_page.dart';
+import 'services/app_update_service.dart';
 import 'services/dictionary_api.dart';
+import 'services/entry_share_service.dart';
+import 'services/notification_service.dart';
 import 'theme/oxford_theme.dart';
 import 'widgets/acds_loader.dart';
 import 'widgets/acds_logo.dart';
 import 'widgets/entry_list_tile.dart';
+import 'widgets/explanation_sheet.dart';
 
 class AmassomaDictionaryApp extends StatelessWidget {
   const AmassomaDictionaryApp({
     super.key,
     this.api = const DictionaryApi(),
+    this.shareService = const EntryShareService(),
+    this.notificationService,
+    this.appUpdateService,
     this.enableAudio = true,
   });
 
   final DictionaryApi api;
+  final EntryShareService shareService;
+  final NotificationService? notificationService;
+  final AppUpdateService? appUpdateService;
   final bool enableAudio;
 
   @override
@@ -37,7 +47,13 @@ class AmassomaDictionaryApp extends StatelessWidget {
       scrollBehavior: const MaterialScrollBehavior().copyWith(
         dragDevices: PointerDeviceKind.values.toSet(),
       ),
-      home: DictionaryShell(api: api, enableAudio: enableAudio),
+      home: DictionaryShell(
+        api: api,
+        shareService: shareService,
+        notificationService: notificationService,
+        appUpdateService: appUpdateService,
+        enableAudio: enableAudio,
+      ),
     );
   }
 }
@@ -46,17 +62,24 @@ class DictionaryShell extends StatefulWidget {
   const DictionaryShell({
     super.key,
     this.api = const DictionaryApi(),
+    this.shareService = const EntryShareService(),
+    this.notificationService,
+    this.appUpdateService,
     this.enableAudio = true,
   });
 
   final DictionaryApi api;
+  final EntryShareService shareService;
+  final NotificationService? notificationService;
+  final AppUpdateService? appUpdateService;
   final bool enableAudio;
 
   @override
   State<DictionaryShell> createState() => _DictionaryShellState();
 }
 
-class _DictionaryShellState extends State<DictionaryShell> {
+class _DictionaryShellState extends State<DictionaryShell>
+    with WidgetsBindingObserver {
   static const _pageSize = 20;
 
   static const _diacritics = [
@@ -77,10 +100,13 @@ class _DictionaryShellState extends State<DictionaryShell> {
   final _dictionaryScrollController = ScrollController();
   final _savedIdsNotifier = ValueNotifier<List<String>>(const []);
   final _playingIdNotifier = ValueNotifier<String?>(null);
+  final _sharingIdNotifier = ValueNotifier<String?>(null);
 
   AudioPlayer? _player;
   StreamSubscription<void>? _audioSubscription;
   SharedPreferences? _preferences;
+  late final NotificationService _notificationService;
+  late final AppUpdateService _appUpdateService;
 
   List<DictionaryEntry> _entries = [];
   List<String> _recentIds = [];
@@ -95,6 +121,8 @@ class _DictionaryShellState extends State<DictionaryShell> {
   bool _loading = true;
   bool _englishFirst = false;
   bool _showOrthographyBar = false;
+  bool _notificationsActive = false;
+  bool _promptingNotification = false;
 
   List<String> get _savedIds => _savedIdsNotifier.value;
   String? get _playingId => _playingIdNotifier.value;
@@ -102,6 +130,11 @@ class _DictionaryShellState extends State<DictionaryShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _notificationService = widget.notificationService ??
+        NotificationService(enabled: widget.enableAudio);
+    _appUpdateService = widget.appUpdateService ??
+        AppUpdateService(enabled: widget.enableAudio);
     if (widget.enableAudio) {
       final player = AudioPlayer();
       _player = player;
@@ -112,6 +145,13 @@ class _DictionaryShellState extends State<DictionaryShell> {
       });
     }
     _initialize();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !_showOnboarding) {
+      _syncNotificationState();
+    }
   }
 
   Future<void> _initialize() async {
@@ -138,13 +178,141 @@ class _DictionaryShellState extends State<DictionaryShell> {
       }
     }
     if (mounted) setState(() {});
+    await _notificationService.initialize(
+      onTapNotification: _handleNotificationTap,
+    );
     await _refresh(showLoading: _entries.isEmpty);
+    if (!mounted) return;
+    if (!_showOnboarding) {
+      unawaited(_syncNotificationState(promptIfDue: true));
+      unawaited(_appUpdateService.checkForUpdate(context));
+    }
   }
 
   Future<void> _completeOnboarding() async {
     await _preferences?.setBool('onboarding_completed', true);
     if (!mounted) return;
     setState(() => _showOnboarding = false);
+    unawaited(_syncNotificationState(promptIfDue: true));
+    unawaited(_appUpdateService.checkForUpdate(context));
+  }
+
+  void _handleNotificationTap(String? entryId) {
+    if (entryId == null || entryId.isEmpty || !mounted) return;
+    final match = _entries.where((e) => e.id == entryId).firstOrNull;
+    if (match != null) {
+      _openEntry(match);
+    }
+  }
+
+  Future<void> _syncNotificationState({bool promptIfDue = false}) async {
+    final prefs = _preferences;
+    if (prefs == null || !_notificationService.enabled) return;
+
+    final systemEnabled =
+        await _notificationService.areSystemNotificationsEnabled();
+    final prefEnabled =
+        prefs.getBool(NotificationService.prefEnabledKey) ?? false;
+    final active = systemEnabled && prefEnabled;
+
+    if (mounted && _notificationsActive != active) {
+      setState(() => _notificationsActive = active);
+    }
+
+    if (active) {
+      await _notificationService.scheduleDailyWordsOfTheDay(_sortedEntries);
+      return;
+    }
+
+    if (promptIfDue &&
+        mounted &&
+        !_promptingNotification &&
+        NotificationService.shouldPromptReminder(prefs)) {
+      await _promptTurnOnNotifications();
+    }
+  }
+
+  Future<void> _promptTurnOnNotifications({bool force = false}) async {
+    final prefs = _preferences;
+    if (prefs == null || !mounted || _promptingNotification) return;
+    if (!force && !NotificationService.shouldPromptReminder(prefs)) return;
+
+    _promptingNotification = true;
+    try {
+      final turnOn = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Word of the Day Notifications'),
+          content: const Text(
+            'Turn on daily notifications to receive a new Amassoma word with its meaning and pronunciation every morning at 12:00 AM.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Not Now'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Turn On'),
+            ),
+          ],
+        ),
+      );
+
+      if (turnOn == true) {
+        final granted = await _notificationService.requestSystemPermission();
+        await _notificationService.markPromptShown(
+          prefs,
+          userEnabled: granted,
+        );
+        if (mounted) setState(() => _notificationsActive = granted);
+        if (granted) {
+          await _notificationService.scheduleDailyWordsOfTheDay(_sortedEntries);
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Word of the Day notifications scheduled for 12:00 AM daily.',
+                ),
+              ),
+            );
+          }
+        } else if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Notifications are off in your phone settings. Enable them to receive the 12:00 AM Word of the Day.',
+              ),
+            ),
+          );
+        }
+      } else {
+        await _notificationService.markPromptShown(prefs, userEnabled: false);
+        if (mounted) setState(() => _notificationsActive = false);
+      }
+    } finally {
+      _promptingNotification = false;
+    }
+  }
+
+  Future<void> _toggleNotificationsFromBar() async {
+    final prefs = _preferences;
+    if (prefs == null) return;
+    if (_notificationsActive) {
+      await prefs.setBool(NotificationService.prefEnabledKey, false);
+      await prefs.setInt(
+        NotificationService.prefLastPromptMsKey,
+        DateTime.now().millisecondsSinceEpoch,
+      );
+      await _notificationService.cancelScheduledWords();
+      if (!mounted) return;
+      setState(() => _notificationsActive = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Daily Word of the Day notifications paused.')),
+      );
+    } else {
+      await _promptTurnOnNotifications(force: true);
+    }
   }
 
   void _openAboutOnboarding() {
@@ -172,6 +340,11 @@ class _DictionaryShellState extends State<DictionaryShell> {
         _error = null;
         _loading = false;
       });
+      if (_notificationsActive) {
+        unawaited(
+          _notificationService.scheduleDailyWordsOfTheDay(_sortedEntries),
+        );
+      }
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -183,6 +356,7 @@ class _DictionaryShellState extends State<DictionaryShell> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _audioSubscription?.cancel();
     _player?.dispose();
     _searchController.dispose();
@@ -190,6 +364,7 @@ class _DictionaryShellState extends State<DictionaryShell> {
     _dictionaryScrollController.dispose();
     _savedIdsNotifier.dispose();
     _playingIdNotifier.dispose();
+    _sharingIdNotifier.dispose();
     super.dispose();
   }
 
@@ -293,8 +468,10 @@ class _DictionaryShellState extends State<DictionaryShell> {
           nearbyEntries: _nearbyEntriesFor(entry),
           savedIdsListenable: _savedIdsNotifier,
           playingIdListenable: _playingIdNotifier,
+          sharingIdListenable: _sharingIdNotifier,
           onToggleSaved: _toggleSaved,
           onPlayAudio: _playAudio,
+          onShareEntry: _shareEntry,
           onOpenEntry: (nextEntry) {
             Navigator.of(context).pop();
             _openEntry(nextEntry);
@@ -302,6 +479,23 @@ class _DictionaryShellState extends State<DictionaryShell> {
         ),
       ),
     );
+  }
+
+  Future<void> _shareEntry(DictionaryEntry entry) async {
+    if (_sharingIdNotifier.value != null) return;
+    _sharingIdNotifier.value = entry.id;
+    setState(() {});
+    try {
+      await widget.shareService.shareEntry(entry, widget.api);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not share this entry right now.')),
+      );
+    } finally {
+      _sharingIdNotifier.value = null;
+      if (mounted) setState(() {});
+    }
   }
 
   Future<void> _playAudio(DictionaryEntry entry) async {
@@ -412,9 +606,11 @@ class _DictionaryShellState extends State<DictionaryShell> {
         recentEntries: _recentEntries,
         savedIds: _savedIds,
         playingId: _playingId,
+        sharingId: _sharingIdNotifier.value,
         onOpenEntry: _openEntry,
         onToggleSaved: _toggleSaved,
         onPlayAudio: _playAudio,
+        onShareEntry: _shareEntry,
         onClearHistory: _clearHistory,
       ),
     ];
@@ -439,7 +635,7 @@ class _DictionaryShellState extends State<DictionaryShell> {
                     ),
                   ),
                   const Text(
-                    'COURTESY OF ACDS · IZON LEXICON',
+                    'COURTESY OF ACDS · IZON',
                     style: TextStyle(
                       fontSize: 9.5,
                       fontWeight: FontWeight.w700,
@@ -453,6 +649,18 @@ class _DictionaryShellState extends State<DictionaryShell> {
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: _notificationsActive
+                ? 'Word of the Day notifications on'
+                : 'Turn on Word of the Day notifications',
+            onPressed: _toggleNotificationsFromBar,
+            icon: Icon(
+              _notificationsActive
+                  ? Icons.notifications_active_outlined
+                  : Icons.notifications_off_outlined,
+              size: 21,
+            ),
+          ),
           IconButton(
             tooltip: 'About ACDS',
             onPressed: _openAboutOnboarding,
@@ -885,6 +1093,21 @@ class _DictionaryShellState extends State<DictionaryShell> {
                         ),
                       ),
                     IconButton(
+                      tooltip: 'Share word',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: _sharingIdNotifier.value == entry.id
+                          ? null
+                          : () => _shareEntry(entry),
+                      color: OxfordColors.mutedInk,
+                      icon: _sharingIdNotifier.value == entry.id
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.share_outlined, size: 19),
+                    ),
+                    IconButton(
                       tooltip: saved ? 'Remove bookmark' : 'Bookmark word',
                       visualDensity: VisualDensity.compact,
                       onPressed: () => _toggleSaved(entry),
@@ -941,9 +1164,9 @@ class _DictionaryShellState extends State<DictionaryShell> {
                   ),
                 ),
                 const SizedBox(height: 10),
-                const Row(
+                Row(
                   children: [
-                    Text(
+                    const Text(
                       'View full entry',
                       style: TextStyle(
                         fontSize: 12.5,
@@ -951,12 +1174,44 @@ class _DictionaryShellState extends State<DictionaryShell> {
                         color: OxfordColors.blue,
                       ),
                     ),
-                    SizedBox(width: 4),
-                    Icon(
+                    const SizedBox(width: 4),
+                    const Icon(
                       Icons.arrow_forward,
                       size: 14,
                       color: OxfordColors.blue,
                     ),
+                    if (entry.explanation?.isNotEmpty == true) ...[
+                      const Spacer(),
+                      InkWell(
+                        onTap: () => showExplanationSheet(context, entry),
+                        borderRadius: BorderRadius.circular(12),
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.info_outline,
+                                size: 14,
+                                color: OxfordColors.navy,
+                              ),
+                              SizedBox(width: 4),
+                              Text(
+                                'Explanation',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: OxfordColors.navy,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ],
@@ -1127,12 +1382,14 @@ class _DictionaryShellState extends State<DictionaryShell> {
                     entry: entry,
                     isSaved: _savedIds.contains(entry.id),
                     isPlaying: _playingId == entry.id,
+                    isSharing: _sharingIdNotifier.value == entry.id,
                     englishPrimary: englishPrimary,
                     onTap: () => _openEntry(entry),
                     onToggleSaved: () => _toggleSaved(entry),
                     onPlayAudio: entry.audioUrl?.isNotEmpty == true
                         ? () => _playAudio(entry)
                         : null,
+                    onShare: () => _shareEntry(entry),
                   ),
                   if (!isLast) const Divider(indent: 16),
                 ],

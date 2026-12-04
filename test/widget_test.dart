@@ -1,12 +1,20 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:amassoma_dictionary/app.dart';
 import 'package:amassoma_dictionary/models/dictionary_entry.dart';
 import 'package:amassoma_dictionary/services/dictionary_api.dart';
+import 'package:amassoma_dictionary/services/entry_share_service.dart';
+import 'package:amassoma_dictionary/services/notification_service.dart';
 import 'package:amassoma_dictionary/widgets/acds_loader.dart';
 import 'package:amassoma_dictionary/widgets/acds_logo.dart';
 import 'package:amassoma_dictionary/widgets/entry_list_tile.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeDictionaryApi extends DictionaryApi {
@@ -60,6 +68,7 @@ void main() {
     expect(entry.category, 'Dictionary');
     expect(entry.source, 'dictionary');
     expect(entry.pronunciation, 'oh-WAY /o.we.i/');
+    expect(entry.explanation, 'details');
   });
 
   test('resolves dictionary audio under the API mount prefix', () {
@@ -73,6 +82,50 @@ void main() {
       api.audioUri('/amassoma/static/uploads/audio.mp3').toString(),
       '$apiBaseUrl/static/uploads/audio.mp3',
     );
+  });
+
+  test('fetchEntries paginates past 100 dictionary records', () async {
+    final api = DictionaryApi(
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('/dictionary')) {
+          final skip = int.parse(request.url.queryParameters['skip'] ?? '0');
+          final limit = int.parse(request.url.queryParameters['limit'] ?? '100');
+          final count = skip == 0 ? limit : 5;
+          final words = List.generate(
+            count,
+            (i) => {
+              'id': 'dict-${skip + i}',
+              'english_word': 'English ${skip + i}',
+              'izon_word': 'Izon ${skip + i}',
+            },
+          );
+          return http.Response(
+            jsonEncode({'words': words, 'total': 105}),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'items': [
+              {
+                'id': 'vocab-1',
+                'word': 'Bo fiyai',
+                'translation': 'Come eat',
+                'category': 'Sentence',
+              }
+            ],
+            'total': 1,
+          }),
+          200,
+        );
+      }),
+    );
+
+    final entries = await api.fetchEntries();
+    expect(entries, hasLength(106));
+    expect(entries.first.id, 'dict-0');
+    expect(entries[104].id, 'dict-104');
+    expect(entries.last.id, 'vocab-1');
   });
 
   testWidgets('renders ACDS animated loader letters', (tester) async {
@@ -135,7 +188,7 @@ void main() {
 
     expect(find.text('Amassoma Dictionary'), findsOneWidget);
     expect(find.byType(AcdsLogo), findsWidgets);
-    expect(find.text('COURTESY OF ACDS · IZON LEXICON'), findsOneWidget);
+    expect(find.text('COURTESY OF ACDS · IZON'), findsOneWidget);
     expect(find.text('Dictionary'), findsOneWidget);
     expect(find.text('Alphabets'), findsOneWidget);
     expect(find.text('Saved'), findsOneWidget);
@@ -237,5 +290,229 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Page 2 of 2'), findsOneWidget);
     expect(find.text('21–25 of 25'), findsOneWidget);
+  });
+
+  test('EntryShareService formats text with and without phonetic', () {
+    const withPhonetic = DictionaryEntry(
+      id: '1',
+      word: 'Owei',
+      translation: 'Man',
+      category: 'Dictionary',
+      source: 'dictionary',
+      pronunciation: '/o.we.i/',
+    );
+    const withoutPhonetic = DictionaryEntry(
+      id: '2',
+      word: 'Bọ',
+      translation: 'Come',
+      category: 'Verb',
+      source: 'vocabulary',
+    );
+
+    final textWithPhonetic = EntryShareService.buildShareText(withPhonetic);
+    expect(textWithPhonetic, contains('Owei (dictionary)'));
+    expect(textWithPhonetic, contains('Phonetic: /o.we.i/'));
+    expect(textWithPhonetic, contains('Meaning: Man'));
+    expect(textWithPhonetic, contains('Shared from Amassoma Dictionary (ACDS)'));
+
+    final textWithoutPhonetic =
+        EntryShareService.buildShareText(withoutPhonetic);
+    expect(textWithoutPhonetic, contains('Bọ (verb)'));
+    expect(textWithoutPhonetic, isNot(contains('Phonetic:')));
+    expect(textWithoutPhonetic, contains('Meaning: Come'));
+  });
+
+  test('EntryShareService attaches downloaded audio file when available',
+      () async {
+    final tempDir = await Directory.systemTemp.createTemp('amassoma_share_');
+    addTearDown(() => tempDir.delete(recursive: true));
+
+    ShareParams? captured;
+    final service = EntryShareService(
+      client: MockClient((request) async {
+        expect(
+          request.url.toString(),
+          '$apiBaseUrl/static/uploads/owei.wav',
+        );
+        return http.Response.bytes([1, 2, 3, 4], 200);
+      }),
+      tempDirectoryProvider: () async => tempDir,
+      shareInvoker: (params) async {
+        captured = params;
+        return const ShareResult('whatsapp', ShareResultStatus.success);
+      },
+    );
+
+    const entry = DictionaryEntry(
+      id: '1',
+      word: 'Owei',
+      translation: 'Man',
+      category: 'Dictionary',
+      source: 'dictionary',
+      pronunciation: '/o.we.i/',
+      audioUrl: '/static/uploads/owei.wav',
+    );
+
+    final result = await service.shareEntry(entry, const DictionaryApi());
+    expect(result.status, ShareResultStatus.success);
+    expect(captured, isNotNull);
+    expect(captured!.text, contains('Phonetic: /o.we.i/'));
+    expect(captured!.text, contains('Meaning: Man'));
+    expect(captured!.files, hasLength(1));
+    expect(captured!.files!.single.path, endsWith('owei.wav'));
+    expect(File(captured!.files!.single.path).existsSync(), isTrue);
+  });
+
+  test('EntryShareService falls back to text and audio URL if download fails',
+      () async {
+    ShareParams? captured;
+    final service = EntryShareService(
+      client: MockClient((_) async => http.Response('Not found', 404)),
+      shareInvoker: (params) async {
+        captured = params;
+        return const ShareResult('telegram', ShareResultStatus.success);
+      },
+    );
+
+    const entry = DictionaryEntry(
+      id: '1',
+      word: 'Owei',
+      translation: 'Man',
+      category: 'Dictionary',
+      source: 'dictionary',
+      pronunciation: '/o.we.i/',
+      audioUrl: '/static/uploads/owei.mp3',
+    );
+
+    await service.shareEntry(entry, const DictionaryApi());
+    expect(captured, isNotNull);
+    expect(captured!.files, isNull);
+    expect(
+      captured!.text,
+      contains('Audio: $apiBaseUrl/static/uploads/owei.mp3'),
+    );
+  });
+
+  testWidgets('tapping Share triggers EntryShareService from list and detail',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({'onboarding_completed': true});
+    final sharedParams = <ShareParams>[];
+    final shareService = EntryShareService(
+      shareInvoker: (params) async {
+        sharedParams.add(params);
+        return const ShareResult('mock', ShareResultStatus.success);
+      },
+    );
+
+    const fakeEntries = [
+      DictionaryEntry(
+        id: '1',
+        word: 'Owei',
+        translation: 'Man',
+        category: 'Dictionary',
+        source: 'dictionary',
+        pronunciation: '/o.we.i/',
+      ),
+    ];
+
+    await tester.pumpWidget(
+      AmassomaDictionaryApp(
+        api: const _FakeDictionaryApi(fakeEntries),
+        shareService: shareService,
+        enableAudio: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Share word').first);
+    await tester.pumpAndSettle();
+    expect(sharedParams, hasLength(1));
+    expect(sharedParams.first.text, contains('Owei (dictionary)'));
+    expect(sharedParams.first.text, contains('Phonetic: /o.we.i/'));
+    expect(sharedParams.first.text, contains('Meaning: Man'));
+
+    await tester.tap(find.widgetWithText(EntryListTile, 'Owei'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Share entry'));
+    await tester.pumpAndSettle();
+    expect(sharedParams, hasLength(2));
+  });
+
+  test('NotificationService.shouldPromptReminder respects install and interval',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final now = DateTime(2026, 12, 4, 9, 0);
+
+    // First install: should prompt immediately.
+    expect(NotificationService.shouldPromptReminder(prefs, now: now), isTrue);
+
+    // User declined: should not prompt again before interval elapses.
+    await prefs.setBool(NotificationService.prefInitialPromptDoneKey, true);
+    await prefs.setInt(
+      NotificationService.prefLastPromptMsKey,
+      now.millisecondsSinceEpoch,
+    );
+    expect(
+      NotificationService.shouldPromptReminder(
+        prefs,
+        now: now.add(const Duration(hours: 12)),
+      ),
+      isFalse,
+    );
+
+    // After interval (2 days): should prompt again.
+    expect(
+      NotificationService.shouldPromptReminder(
+        prefs,
+        now: now.add(const Duration(days: 2, minutes: 1)),
+      ),
+      isTrue,
+    );
+  });
+
+  testWidgets('explanation is hidden until tapped and opens in modal sheet',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({'onboarding_completed': true});
+    const fakeEntries = [
+      DictionaryEntry(
+        id: '1',
+        word: 'Owei',
+        translation: 'Man',
+        category: 'Dictionary',
+        source: 'dictionary',
+        pronunciation: 'oh-WAY /o.we.i/',
+        explanation: 'o sounds like oh; wei sounds like way.',
+      ),
+    ];
+
+    await tester.pumpWidget(
+      const AmassomaDictionaryApp(
+        api: _FakeDictionaryApi(fakeEntries),
+        enableAudio: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Hidden by default.
+    expect(
+      find.text('o sounds like oh; wei sounds like way.'),
+      findsNothing,
+    );
+    expect(find.text('Explanation'), findsWidgets);
+
+    // Tap Explanation on card/tile -> modal opens with full explanation.
+    await tester.tap(find.text('Explanation').first);
+    await tester.pumpAndSettle();
+    expect(find.text('EXPLANATION'), findsOneWidget);
+    expect(
+      find.text('o sounds like oh; wei sounds like way.'),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(find.text('EXPLANATION'), findsNothing);
   });
 }
